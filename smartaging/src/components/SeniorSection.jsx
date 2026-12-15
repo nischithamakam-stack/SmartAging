@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { PILL, SENIOR_TABS, medStatus, nowMin, to12h, toMin, today } from '../data/appData';
+import { PILL, SENIOR_TABS, formatDate, medStatus, nowMin, to12h, toMin, today } from '../data/appData';
 
 export function MedForm({ title = 'Add a medicine', initialName = '', onAdd }) {
   const [name, setName] = useState(initialName);
@@ -27,12 +27,17 @@ export function MedForm({ title = 'Add a medicine', initialName = '', onAdd }) {
 
 export default function SeniorSection({
   user, db, ui, setUi, logout, onStartSos, onPushMood, onPushAlert,
-  onAddMed, onMarkMedDone, onScanFile, onSpeak, onStopSpeech, notify
+  onAddMed, onMarkMedDone, onScanFile, onSpeak, notify
 }) {
   const meds = db.reminders
     .filter((r) => String(r.seniorId) === String(user.id))
     .sort((a, b) => toMin(a.time) - toMin(b.time));
   const nextMed = meds.find((r) => r.doneOn !== today());
+
+  const appointments = (db.appointments || [])
+    .filter((a) => String(a.seniorId) === String(user.id))
+    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  const nextAppt = appointments.find((a) => a.date >= today());
 
   const ask = (q) => {
     const m = meds.find((r) => r.doneOn !== today() && toMin(r.time) >= nowMin());
@@ -41,6 +46,10 @@ export default function SeniorSection({
       ? (m ? `Your next medicine is ${m.name} at ${to12h(m.time)}.` : 'You have no more medicines to take today.')
       : q === 'left'
       ? (left ? `You have ${left} medicine${left > 1 ? 's' : ''} left today.` : 'You have taken all your medicines today.')
+      : q === 'doctor'
+      ? (nextAppt
+          ? `Your next doctor appointment is with Dr. ${nextAppt.doctor} on ${formatDate(nextAppt.date)} at ${to12h(nextAppt.time)}.`
+          : 'You have no upcoming doctor appointments.')
       : `It is ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}, ${new Date().toDateString()}.`;
     setUi((p) => ({ ...p, reply }));
     onSpeak(reply);
@@ -76,6 +85,17 @@ export default function SeniorSection({
             <p>{nextMed ? <>💊 <b>{nextMed.name}</b> at {to12h(nextMed.time)}</> : '✔ All medicines taken today. Well done!'}</p>
           </section>
           <section className="card">
+            <h2>Next doctor appointment</h2>
+            {nextAppt ? (
+              <p>
+                🩺 <b>Dr. {nextAppt.doctor}</b>{nextAppt.specialty ? ` (${nextAppt.specialty})` : ''}<br />
+                <span className="muted">{formatDate(nextAppt.date)} at {to12h(nextAppt.time)}{nextAppt.clinic ? ` • ${nextAppt.clinic}` : ''}</span>
+              </p>
+            ) : (
+              <p className="muted">No upcoming doctor appointments scheduled.</p>
+            )}
+          </section>
+          <section className="card">
             <h2>How are you feeling?</h2>
             <div className="row">
               <button type="button" className="btn ok" data-say="good fine happy" onClick={() => onPushMood(user.id, 'well')}>😊 Good</button>
@@ -98,7 +118,7 @@ export default function SeniorSection({
                     <span>💊 <b>{r.name}</b><br /><span className="muted">{to12h(r.time)}</span></span>
                     <span>
                       <span className={`pill ${cls}`}>{label}</span>{' '}
-                      {(st === 'due' || st === 'missed') && (
+                      {r.doneOn !== today() && (
                         <button
                           type="button"
                           className="btn ok"
@@ -118,6 +138,34 @@ export default function SeniorSection({
         </>
       )}
 
+      {ui.tab === 'doctor' && (
+        <section className="card">
+          <h2>Doctor appointments</h2>
+          <ul className="list">
+            {appointments.length ? appointments.map((a) => (
+              <li key={a.id}>
+                <span>
+                  🩺 <b>Dr. {a.doctor}</b> {a.specialty ? `(${a.specialty})` : ''}
+                  <br />
+                  <span className="muted">{formatDate(a.date)} at {to12h(a.time)}</span>
+                  {a.clinic && <><br /><span>🏥 {a.clinic}</span></>}
+                  {a.notes && <><br /><span className="muted small">Note: {a.notes}</span></>}
+                </span>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() =>
+                    onSpeak(`Appointment with Doctor ${a.doctor} on ${formatDate(a.date)} at ${to12h(a.time)}. ${a.clinic || ''}`)
+                  }
+                >
+                  🔊 Hear details
+                </button>
+              </li>
+            )) : <li>No doctor appointments scheduled yet. Your caregiver can add one for you.</li>}
+          </ul>
+        </section>
+      )}
+
       {ui.tab === 'talk' && (
         <>
           <section className="card">
@@ -125,6 +173,7 @@ export default function SeniorSection({
             <div className="row">
               <button type="button" className="btn" data-say="next" onClick={() => ask('next')}>What is next?</button>
               <button type="button" className="btn" data-say="left remaining" onClick={() => ask('left')}>What is left today?</button>
+              <button type="button" className="btn" data-say="doctor appointment" onClick={() => ask('doctor')}>Next doctor visit?</button>
               <button type="button" className="btn" data-say="time date day" onClick={() => ask('time')}>What time is it?</button>
             </div>
             {ui.reply && <p style={{ fontSize: '1.3rem', fontWeight: 700 }}>{ui.reply}</p>}

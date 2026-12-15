@@ -13,4 +13,8 @@
    "dest": "server.js"
   }
  ]
+<<<<<<< HEAD
 }
+=======
+}
+>>>>>>> c0ed8ba (Fix action buttons, add doctor appointments, remove demo logins, and connect MongoDB backend)

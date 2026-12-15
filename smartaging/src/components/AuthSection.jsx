@@ -109,13 +109,6 @@ export default function AuthSection({ ui, setUi, onAuth }) {
             <b>🧑‍⚕️ I am a caregiver</b>
             <span className="muted">Alerts and reminders for my family member</span>
           </button>
-          <p className="demo">
-            <b>Demo accounts</b>
-            <br />
-            Senior: <code>9000000001</code> / PIN <code>1234</code>
-            <br />
-            Caregiver: <code>rahul@example.com</code> / <code>Demo@1234</code>
-          </p>
         </div>
       </div>
     );
@@ -192,12 +185,11 @@ export default function AuthSection({ ui, setUi, onAuth }) {
                 type="text"
                 inputMode="numeric"
                 maxLength={6}
-                placeholder="6 digits"
+                placeholder="6-digit code from senior's Me tab"
                 required
                 value={ui.form.code || ''}
                 onChange={setF('code')}
               />
-              <p className="muted small">Demo code: 482913</p>
             </>
           )}
           <p>

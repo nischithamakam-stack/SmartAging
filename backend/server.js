@@ -33,20 +33,40 @@ const readBody = (req) =>
   });
 
 const toObjectId = (id) => {
-  try {
-    return new ObjectId(String(id));
-  } catch {
-    return null;
+  if (!id) return null;
+  const s = String(id).trim();
+  if (/^[0-9a-fA-F]{24}$/.test(s)) {
+    return new ObjectId(s);
   }
+  return null;
+};
+
+const idFilter = (id) => {
+  const oid = toObjectId(id);
+  return oid ? { $or: [{ _id: oid }, { _id: String(id) }] } : { _id: String(id) };
+};
+
+const seniorFilter = (sid) => {
+  if (!sid) return {};
+  const oid = toObjectId(sid);
+  return oid ? { $or: [{ seniorId: oid }, { seniorId: String(sid) }] } : { seniorId: String(sid) };
 };
 
 const sanitizeUser = (u) => {
   if (!u) return null;
   const { secret, ...safe } = u;
-  return { ...safe, id: String(u._id) };
+  return {
+    ...safe,
+    id: String(u._id),
+    seniorId: u.seniorId ? String(u.seniorId) : null
+  };
 };
 
-const formatDoc = (doc) => ({ ...doc, id: String(doc._id) });
+const formatDoc = (doc) => ({
+  ...doc,
+  id: String(doc._id),
+  seniorId: doc.seniorId ? String(doc.seniorId) : doc.seniorId
+});
 
 async function generateLinkCode(usersCol) {
   let code;
@@ -61,6 +81,7 @@ const usersCol = db.collection('users');
 const remindersCol = db.collection('reminders');
 const alertsCol = db.collection('alerts');
 const checkinsCol = db.collection('checkins');
+const appointmentsCol = db.collection('appointments');
 
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
@@ -128,16 +149,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (method === 'GET' && pathname.startsWith('/api/auth/caregivers/')) {
-      const seniorId = toObjectId(pathname.split('/').pop());
-      if (!seniorId) return sendJson(res, 400, { error: 'Invalid seniorId' });
-      const list = await usersCol.find({ seniorId }, { projection: { secret: 0 } }).toArray();
+      const sid = pathname.split('/').pop();
+      const list = await usersCol.find(seniorFilter(sid), { projection: { secret: 0 } }).toArray();
       return sendJson(res, 200, list.map(sanitizeUser));
     }
 
     if (method === 'GET' && pathname.startsWith('/api/auth/senior/')) {
-      const seniorId = toObjectId(pathname.split('/').pop());
-      if (!seniorId) return sendJson(res, 400, { error: 'Invalid seniorId' });
-      const senior = await usersCol.findOne({ _id: seniorId }, { projection: { secret: 0 } });
+      const sid = pathname.split('/').pop();
+      const senior = await usersCol.findOne(idFilter(sid), { projection: { secret: 0 } });
       if (!senior) return sendJson(res, 404, { error: 'Senior not found' });
       return sendJson(res, 200, sanitizeUser(senior));
     }
@@ -145,15 +164,14 @@ const server = http.createServer(async (req, res) => {
     // ----- REMINDERS -----
     if (method === 'GET' && pathname === '/api/reminders') {
       const sid = url.searchParams.get('seniorId');
-      const filter = sid ? { seniorId: toObjectId(sid) || sid } : {};
-      const list = await remindersCol.find(filter).sort({ time: 1 }).toArray();
+      const list = await remindersCol.find(seniorFilter(sid)).sort({ time: 1 }).toArray();
       return sendJson(res, 200, list.map(formatDoc));
     }
 
     if (method === 'POST' && pathname === '/api/reminders') {
       const { seniorId, name, time } = await readBody(req);
       const doc = {
-        seniorId: toObjectId(seniorId) || seniorId,
+        seniorId: toObjectId(seniorId) || String(seniorId),
         name: String(name || '').trim(),
         time,
         doneOn: '',
@@ -166,37 +184,67 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (method === 'PATCH' && pathname.startsWith('/api/reminders/')) {
-      const id = toObjectId(pathname.split('/').pop());
-      if (!id) return sendJson(res, 400, { error: 'Invalid id' });
+      const id = pathname.split('/').pop();
       const patch = await readBody(req);
-      const updated = await remindersCol.findOneAndUpdate(
-        { _id: id },
-        { $set: patch },
-        { returnDocument: 'after' }
-      );
-      if (!updated) return sendJson(res, 404, { error: 'Reminder not found' });
+      delete patch._id;
+      delete patch.id;
+
+      const filter = idFilter(id);
+      const result = await remindersCol.updateOne(filter, { $set: patch });
+      if (result.matchedCount === 0) return sendJson(res, 404, { error: 'Reminder not found' });
+
+      const updated = await remindersCol.findOne(filter);
       return sendJson(res, 200, formatDoc(updated));
     }
 
     if (method === 'DELETE' && pathname.startsWith('/api/reminders/')) {
-      const id = toObjectId(pathname.split('/').pop());
-      if (!id) return sendJson(res, 400, { error: 'Invalid id' });
-      await remindersCol.deleteOne({ _id: id });
-      return sendJson(res, 200, { deleted: true });
+      const id = pathname.split('/').pop();
+      const result = await remindersCol.deleteOne(idFilter(id));
+      if (result.deletedCount === 0) return sendJson(res, 404, { error: 'Reminder not found' });
+      return sendJson(res, 200, { deleted: true, id });
+    }
+
+    // ----- DOCTOR APPOINTMENTS -----
+    if (method === 'GET' && pathname === '/api/appointments') {
+      const sid = url.searchParams.get('seniorId');
+      const list = await appointmentsCol.find(seniorFilter(sid)).sort({ date: 1, time: 1 }).toArray();
+      return sendJson(res, 200, list.map(formatDoc));
+    }
+
+    if (method === 'POST' && pathname === '/api/appointments') {
+      const { seniorId, doctor, specialty = '', clinic = '', date, time, notes = '' } = await readBody(req);
+      const doc = {
+        seniorId: toObjectId(seniorId) || String(seniorId),
+        doctor: String(doctor || '').trim(),
+        specialty: String(specialty || '').trim(),
+        clinic: String(clinic || '').trim(),
+        date: String(date || '').trim(),
+        time: String(time || '').trim(),
+        notes: String(notes || '').trim(),
+        createdAt: new Date()
+      };
+      const inserted = await appointmentsCol.insertOne(doc);
+      return sendJson(res, 201, formatDoc({ ...doc, _id: inserted.insertedId }));
+    }
+
+    if (method === 'DELETE' && pathname.startsWith('/api/appointments/')) {
+      const id = pathname.split('/').pop();
+      const result = await appointmentsCol.deleteOne(idFilter(id));
+      if (result.deletedCount === 0) return sendJson(res, 404, { error: 'Appointment not found' });
+      return sendJson(res, 200, { deleted: true, id });
     }
 
     // ----- ALERTS -----
     if (method === 'GET' && pathname === '/api/alerts') {
       const sid = url.searchParams.get('seniorId');
-      const filter = sid ? { seniorId: toObjectId(sid) || sid } : {};
-      const list = await alertsCol.find(filter).sort({ createdAt: -1 }).toArray();
+      const list = await alertsCol.find(seniorFilter(sid)).sort({ createdAt: -1 }).toArray();
       return sendJson(res, 200, list.map(formatDoc));
     }
 
     if (method === 'POST' && pathname === '/api/alerts') {
       const { seniorId, type, text, link = '', linkText = '' } = await readBody(req);
       const doc = {
-        seniorId: toObjectId(seniorId) || seniorId,
+        seniorId: toObjectId(seniorId) || String(seniorId),
         type,
         text,
         link,
@@ -211,29 +259,27 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'PATCH' && pathname.endsWith('/ack') && pathname.startsWith('/api/alerts/')) {
       const parts = pathname.split('/');
-      const id = toObjectId(parts[parts.length - 2]);
-      if (!id) return sendJson(res, 400, { error: 'Invalid id' });
+      const id = parts[parts.length - 2];
       const { ackBy } = await readBody(req);
-      const updated = await alertsCol.findOneAndUpdate(
-        { _id: id },
-        { $set: { ackBy: ackBy || 'Caregiver' } },
-        { returnDocument: 'after' }
-      );
-      if (!updated) return sendJson(res, 404, { error: 'Alert not found' });
+
+      const filter = idFilter(id);
+      const result = await alertsCol.updateOne(filter, { $set: { ackBy: ackBy || 'Caregiver' } });
+      if (result.matchedCount === 0) return sendJson(res, 404, { error: 'Alert not found' });
+
+      const updated = await alertsCol.findOne(filter);
       return sendJson(res, 200, formatDoc(updated));
     }
 
     // ----- CHECK-INS -----
     if (method === 'GET' && pathname === '/api/checkins') {
       const sid = url.searchParams.get('seniorId');
-      const filter = sid ? { seniorId: toObjectId(sid) || sid } : {};
-      const list = await checkinsCol.find(filter).sort({ createdAt: -1 }).limit(30).toArray();
+      const list = await checkinsCol.find(seniorFilter(sid)).sort({ createdAt: -1 }).limit(30).toArray();
       return sendJson(res, 200, list.map(formatDoc));
     }
 
     if (method === 'POST' && pathname === '/api/checkins') {
       const { seniorId, mood } = await readBody(req);
-      const sid = toObjectId(seniorId) || seniorId;
+      const sid = toObjectId(seniorId) || String(seniorId);
       const doc = {
         seniorId: sid,
         mood,
@@ -243,7 +289,7 @@ const server = http.createServer(async (req, res) => {
       const inserted = await checkinsCol.insertOne(doc);
 
       if (mood === 'unwell') {
-        const senior = await usersCol.findOne({ _id: sid });
+        const senior = await usersCol.findOne(idFilter(seniorId));
         await alertsCol.insertOne({
           seniorId: sid,
           type: 'unwell',
@@ -266,6 +312,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 const PORT = Number(process.env.PORT || 5000);
-server.listen(PORT, () => {
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`SmartAging Node + MongoDB server running at http://localhost:${PORT}`);
 });
